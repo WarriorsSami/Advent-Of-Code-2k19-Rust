@@ -1,6 +1,10 @@
+pub mod debug;
+
 use std::collections::VecDeque;
 use std::fmt;
 use std::fmt::{Display, Formatter};
+
+use debug::{Control, Debugger, NoDebug};
 
 pub type Word = i64;
 
@@ -177,13 +181,15 @@ pub enum Status {
     Output(Word),
     WaitingForInput,
     Halted,
+    /// A debugger returned `Control::Break`; the instruction at `pc` has not run yet.
+    Paused,
 }
 
 #[derive(Debug)]
 pub struct Cpu {
     pc: usize,
     memory: Vec<Word>,
-    input: Option<Word>,
+    input: VecDeque<Word>,
 }
 
 impl Cpu {
@@ -195,7 +201,15 @@ impl Cpu {
             .map(|s| s.trim().parse::<Word>())
             .collect::<Result<Vec<_>, _>>()
             .map_err(CpuError::Parse)?;
-        Ok(Self { pc: 0, memory, input: None })
+        Ok(Self {
+            pc: 0,
+            memory,
+            input: VecDeque::new(),
+        })
+    }
+
+    pub fn pc(&self) -> usize {
+        self.pc
     }
 
     pub fn read(&self, addr: usize) -> Result<Word, CpuError> {
@@ -253,12 +267,8 @@ impl Cpu {
                 b: d.next_src()?,
                 dst: d.next_dst()?,
             },
-            OpCode::Input => Instruction::Input {
-                dst: d.next_dst()?,
-            },
-            OpCode::Output => Instruction::Output {
-                src: d.next_src()?,
-            },
+            OpCode::Input => Instruction::Input { dst: d.next_dst()? },
+            OpCode::Output => Instruction::Output { src: d.next_src()? },
             OpCode::Halt => Instruction::Halt,
         };
 
@@ -286,20 +296,15 @@ impl Cpu {
                 self.store_dst(dst, v)?;
                 self.pc += width;
             }
-            Instruction::Input { dst } => {
-                match self.input.take() {
-                    None => {
-                        return Ok(Status::WaitingForInput);
-                    }
-                    Some(v) => {
-                        self.store_dst(dst, v)?;
-                        self.pc += width;
-                    }
+            Instruction::Input { dst } => match self.input.pop_front() {
+                None => return Ok(Status::WaitingForInput),
+                Some(v) => {
+                    self.store_dst(dst, v)?;
+                    self.pc += width;
                 }
-            }
+            },
             Instruction::Output { src } => {
-                let v = self
-                    .load_src(src)?;
+                let v = self.load_src(src)?;
                 self.pc += width;
                 return Ok(Status::Output(v));
             }
@@ -308,36 +313,40 @@ impl Cpu {
         Ok(Status::Running)
     }
 
-    fn step(&mut self) -> Result<Status, CpuError> {
+    fn step(&mut self, dbg: &mut impl Debugger) -> Result<Status, CpuError> {
         let (ins, width) = self.decode()?; // shared borrow ends here
 
-        if cfg!(debug_assertions) {
-            eprintln!("{:#}", ins);
+        // `dbg` is not part of `self`, so lending it `&Cpu` is a plain reborrow.
+        if let Control::Break = dbg.before_exec(self, &ins) {
+            return Ok(Status::Paused); // pc untouched: resuming re-decodes this instruction
         }
 
         self.execute(ins, width) // fresh mutable borrow
     }
 
     pub fn run(&mut self, input: &[Word]) -> Result<Vec<Word>, CpuError> {
-        let mut input = VecDeque::from(input.to_vec());
+        self.run_with(input, &mut NoDebug).map(|(output, _)| output)
+    }
+
+    /// Like [`run`](Self::run), but reports every instruction to `dbg`.
+    ///
+    /// Returns the outputs produced and why execution stopped: `Halted`,
+    /// `WaitingForInput` (input queue drained) or `Paused` (debugger break).
+    /// Calling it again resumes from the current `pc` with any queued input.
+    pub fn run_with(
+        &mut self,
+        input: &[Word],
+        dbg: &mut impl Debugger,
+    ) -> Result<(Vec<Word>, Status), CpuError> {
+        self.input.extend(input);
         let mut output = vec![];
 
         loop {
-            match self.step()? {
-                Status::Halted => break,
-                Status::Running => {},
-                Status::WaitingForInput => {
-                    self.input = input.pop_front();
-                    if let None = self.input {
-                        break;
-                    }
-                },
-                Status::Output(v) => {
-                    output.push(v);
-                },
+            match self.step(dbg)? {
+                Status::Running => {}
+                Status::Output(v) => output.push(v),
+                stop => return Ok((output, stop)),
             }
         }
-
-        Ok(output)
     }
 }
