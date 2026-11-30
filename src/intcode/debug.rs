@@ -58,19 +58,27 @@ impl Debugger for Breakpoints {
         // return Break when cpu.pc() is a breakpoint, but make sure
         // that calling run_with again after a pause actually moves forward.
 
-        let has_already_stopped_at_pc = if let Some(paused_at) = self.paused_at
-            && paused_at == cpu.pc()
-        {
-            true
-        } else {
-            false
-        };
+        let resuming = self.paused_at.take() == Some(cpu.pc());
 
-        if self.addrs.contains(&cpu.pc()) && !has_already_stopped_at_pc {
+        if self.addrs.contains(&cpu.pc()) && !resuming {
             self.paused_at = Some(cpu.pc());
             Control::Break
         } else {
             Control::Continue
+        }
+    }
+}
+
+/// Runs two debuggers on every instruction, `A` first.
+///
+/// If `A` breaks, `B` is not called for that instruction; it sees it on resume
+/// instead. So `(Breakpoints, Tracer)` traces each instruction exactly once,
+/// as it executes. Nest tuples to combine more than two.
+impl<A: Debugger, B: Debugger> Debugger for (A, B) {
+    fn before_exec(&mut self, cpu: &Cpu, ins: &Instruction) -> Control {
+        match self.0.before_exec(cpu, ins) {
+            Control::Break => Control::Break,
+            Control::Continue => self.1.before_exec(cpu, ins),
         }
     }
 }
@@ -116,5 +124,40 @@ mod tests {
 
         let (_, stop) = cpu.run_with(&[], &mut dbg).unwrap();
         assert_eq!(stop, Status::Halted);
+    }
+
+    /// Remembers every pc it was shown, like a `Tracer` you can assert on.
+    #[derive(Default)]
+    struct Recorder(Vec<usize>);
+
+    impl Debugger for Recorder {
+        fn before_exec(&mut self, cpu: &Cpu, _ins: &Instruction) -> Control {
+            self.0.push(cpu.pc());
+            Control::Continue
+        }
+    }
+
+    #[test]
+    fn pair_skips_second_debugger_while_first_breaks() {
+        let mut cpu = Cpu::load(PROG).unwrap();
+        let mut dbg = (Breakpoints::new([4]), Recorder::default());
+
+        let (_, stop) = cpu.run_with(&[], &mut dbg).unwrap();
+        assert_eq!(stop, Status::Paused);
+        assert_eq!(dbg.1.0, [0]); // HALT at 4 not recorded yet: it hasn't run
+
+        let (_, stop) = cpu.run_with(&[], &mut dbg).unwrap();
+        assert_eq!(stop, Status::Halted);
+        assert_eq!(dbg.1.0, [0, 4]); // recorded once, on resume
+    }
+
+    #[test]
+    fn pair_breaks_when_second_debugger_breaks() {
+        let mut cpu = Cpu::load(PROG).unwrap();
+        let mut dbg = (Recorder::default(), Breakpoints::new([4]));
+
+        let (_, stop) = cpu.run_with(&[], &mut dbg).unwrap();
+        assert_eq!((stop, cpu.pc()), (Status::Paused, 4));
+        assert_eq!(dbg.0.0, [0, 4]); // first in line sees the paused pc too
     }
 }
