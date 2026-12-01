@@ -1,0 +1,16 @@
+{
+  "md/README.md": "workshop/README.md",
+  "md/glossary.md": "workshop/glossary.md",
+  "md/modules/01-machine-model.md": "workshop/modules/01-machine-model.md",
+  "md/modules/02-instruction-cycle.md": "workshop/modules/02-instruction-cycle.md",
+  "md/modules/03-control-flow-and-faults.md": "workshop/modules/03-control-flow-and-faults.md",
+  "md/modules/04-io-and-coroutines.md": "workshop/modules/04-io-and-coroutines.md",
+  "md/modules/05-memory-and-snapshots.md": "workshop/modules/05-memory-and-snapshots.md",
+  "md/modules/06-observability-and-hooks.md": "workshop/modules/06-observability-and-hooks.md",
+  "md/modules/07-breakpoints-and-pausing.md": "workshop/modules/07-breakpoints-and-pausing.md",
+  "md/modules/08-watchpoints-and-triggering.md": "workshop/modules/08-watchpoints-and-triggering.md",
+  "md/modules/09-mechanism-vs-policy.md": "workshop/modules/09-mechanism-vs-policy.md",
+  "md/modules/10-debugger-as-a-product.md": "workshop/modules/10-debugger-as-a-product.md",
+  "md/modules/11-static-analysis.md": "workshop/modules/11-static-analysis.md",
+  "md/modules/12-capstone.md": "workshop/modules/12-capstone.md"
+}
