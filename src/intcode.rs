@@ -60,6 +60,10 @@ pub enum OpCode {
     Multiply,
     Input,
     Output,
+    JumpIfTrue,
+    JumpIfFalse,
+    LessThan,
+    Equals,
     Halt,
 }
 
@@ -72,6 +76,10 @@ impl TryFrom<Word> for OpCode {
             2 => Ok(OpCode::Multiply),
             3 => Ok(OpCode::Input),
             4 => Ok(OpCode::Output),
+            5 => Ok(OpCode::JumpIfTrue),
+            6 => Ok(OpCode::JumpIfFalse),
+            7 => Ok(OpCode::LessThan),
+            8 => Ok(OpCode::Equals),
             99 => Ok(OpCode::Halt),
             v => Err(v),
         }
@@ -82,8 +90,12 @@ impl TryFrom<Word> for OpCode {
 pub enum Instruction {
     Add { a: Src, b: Src, dst: Dst },
     Mul { a: Src, b: Src, dst: Dst },
-    Input { dst: Dst },
-    Output { src: Src },
+    In { dst: Dst },
+    Out { src: Src },
+    JmpT { a: Src, b: Src },
+    JmpF { a: Src, b: Src },
+    Less { a: Src, b: Src, dst: Dst },
+    Eq { a: Src, b: Src, dst: Dst },
     Halt,
 }
 
@@ -92,8 +104,12 @@ impl Display for Instruction {
         match self {
             Instruction::Add { a, b, dst } => write!(f, "ADD  {a}, {b} -> {dst}"),
             Instruction::Mul { a, b, dst } => write!(f, "MUL  {a}, {b} -> {dst}"),
-            Instruction::Input { dst } => write!(f, "INPUT -> {dst}"),
-            Instruction::Output { src } => write!(f, "OUTPUT <- {src}"),
+            Instruction::In { dst } => write!(f, "INPUT -> {dst}"),
+            Instruction::Out { src } => write!(f, "OUTPUT <- {src}"),
+            Instruction::JmpT { a, b } => write!(f, "JMPT {a} -> {b}"),
+            Instruction::JmpF { a, b } => write!(f, "JMPF {a} -> {b}"),
+            Instruction::Less { a, b, dst } => write!(f, "LESS {a}, {b} -> {dst}"),
+            Instruction::Eq { a, b, dst } => write!(f, "EQ   {a}, {b} -> {dst}"),
             Instruction::Halt => write!(f, "HALT"),
         }
     }
@@ -179,7 +195,7 @@ pub enum CpuError {
 pub enum Status {
     Running,
     Output(Word),
-    WaitingForInput,
+    NeedsInput,
     Halted,
     /// A debugger returned `Control::Break`; the instruction at `pc` has not run yet.
     Paused,
@@ -267,8 +283,26 @@ impl Cpu {
                 b: d.next_src()?,
                 dst: d.next_dst()?,
             },
-            OpCode::Input => Instruction::Input { dst: d.next_dst()? },
-            OpCode::Output => Instruction::Output { src: d.next_src()? },
+            OpCode::Input => Instruction::In { dst: d.next_dst()? },
+            OpCode::Output => Instruction::Out { src: d.next_src()? },
+            OpCode::JumpIfTrue => Instruction::JmpT {
+                a: d.next_src()?,
+                b: d.next_src()?,
+            },
+            OpCode::JumpIfFalse => Instruction::JmpF {
+                a: d.next_src()?,
+                b: d.next_src()?,
+            },
+            OpCode::LessThan => Instruction::Less {
+                a: d.next_src()?,
+                b: d.next_src()?,
+                dst: d.next_dst()?,
+            },
+            OpCode::Equals => Instruction::Eq {
+                a: d.next_src()?,
+                b: d.next_src()?,
+                dst: d.next_dst()?,
+            },
             OpCode::Halt => Instruction::Halt,
         };
 
@@ -296,18 +330,56 @@ impl Cpu {
                 self.store_dst(dst, v)?;
                 self.pc += width;
             }
-            Instruction::Input { dst } => match self.input.pop_front() {
-                None => return Ok(Status::WaitingForInput),
+            Instruction::In { dst } => match self.input.pop_front() {
+                None => return Ok(Status::NeedsInput),
                 Some(v) => {
                     self.store_dst(dst, v)?;
                     self.pc += width;
                 }
             },
-            Instruction::Output { src } => {
+            Instruction::Out { src } => {
                 let v = self.load_src(src)?;
                 self.pc += width;
                 return Ok(Status::Output(v));
-            }
+            },
+            Instruction::JmpT { a, b } => {
+                let a = self.load_src(a)?;
+                let b = self.load_src(b)?;
+
+                if a != 0 {
+                    self.pc = usize::try_from(b).map_err(|_| CpuError::NegativeAddress { val: b })?;
+                } else {
+                    self.pc += width;
+                }
+            },
+            Instruction::JmpF { a, b } => {
+                let a = self.load_src(a)?;
+                let b = self.load_src(b)?;
+
+                if a == 0 {
+                    self.pc = usize::try_from(b).map_err(|_| CpuError::NegativeAddress { val: b })?;
+                } else {
+                    self.pc += width;
+                }
+            },
+            Instruction::Less { a, b, dst } => {
+                let a = self.load_src(a)?;
+                let b = self.load_src(b)?;
+
+                let v = if a < b { 1 } else { 0 };
+                self.store_dst(dst, v)?;
+
+                self.pc += width;
+            },
+            Instruction::Eq { a, b, dst } => {
+                let a = self.load_src(a)?;
+                let b = self.load_src(b)?;
+
+                let v = if a == b { 1 } else { 0 };
+                self.store_dst(dst, v)?;
+
+                self.pc += width;
+            },
             Instruction::Halt => return Ok(Status::Halted),
         }
         Ok(Status::Running)
